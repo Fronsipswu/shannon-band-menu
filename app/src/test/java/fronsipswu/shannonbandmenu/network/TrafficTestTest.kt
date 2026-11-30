@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -138,18 +139,38 @@ class TrafficTestTest {
         }
         val test = runner(TrafficTest.Config(getUrl = "$base/paced-download", streams = 2, seconds = 6))
         assertTrue(test.start())
+        val begin = System.nanoTime()
         val samples = withTimeout(5500) {
             test.run.filter { it.running && it.mbps > 0 }.map {
                 Triple(it.mbps, sent.get(), System.nanoTime())
-            }.take(3).toList()
+            }.takeWhile { it.third - begin < 4_000_000_000L }.toList()
         }
         test.stop()
-        for ((previous, current) in samples.zipWithNext()) {
-            val expected = (current.second - previous.second) * 8.0 /
-                (current.third - previous.third) * 1000.0
+        // Compare displayed rates with server writes over the same two-second window.
+        val checked = samples.filter { it.third - begin >= 3_000_000_000L }.onEach { current ->
+            val start = samples.last { current.third - it.third >= TrafficTest.RATE_WINDOW_NANOS }
+            val expected = (current.second - start.second) * 8_000.0 / (current.third - start.third)
             // Independent server writes and client sampling can straddle a block.
-            assertEquals("Two-stream payload rate", expected, current.first, maxOf(1.0, expected * 0.15))
+            assertEquals("Two-stream payload rate", expected, current.first, maxOf(1.0, expected * 0.1))
         }
+        assertTrue("windows checked ${checked.size}", checked.size >= 3)
+    }
+
+    @Test fun rateWindowAveragesTheLastWindowAndSmoothsShortStalls() {
+        val window = RateWindow(2_000_000_000L)
+        val step = 100_000_000L
+        assertEquals(0.0, window.add(0, 0), 0.0)
+        // 12.5 MB/s is 100 Mbps; the partial window at startup already reports it.
+        assertEquals(100.0, window.add(step, 1_250_000), 1e-9)
+        var bytes = 1_250_000L
+        for (i in 2..30) { bytes += 1_250_000; window.add(i * step, bytes) }
+        assertEquals(100.0, window.add(31 * step, bytes + 1_250_000).also { bytes += 1_250_000 }, 1e-9)
+        // A 200 ms stall moves a 2 s window by 10%, not to zero as a 100 ms window would.
+        val stalled = window.add(33 * step, bytes)
+        assertEquals(90.0, stalled, 1e-9)
+        // After the stall leaves the window, the reading returns to the true rate.
+        for (i in 34..60) { bytes += 1_250_000; window.add(i * step, bytes) }
+        assertEquals(100.0, window.add(61 * step, bytes + 1_250_000), 1e-9)
     }
 
     @Test fun uploadUsesPostAndGeneratedPayload() = runBlocking {

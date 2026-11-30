@@ -104,17 +104,13 @@ class TrafficTest internal constructor(
             coroutineScope {
                 val workers = List(session.config.streams) { launch { stream(session) } }
                 try {
-                    var lastBytes = session.bytes.get()
-                    var lastAt = System.nanoTime()
+                    val window = RateWindow(RATE_WINDOW_NANOS)
+                    window.add(System.nanoTime(), session.bytes.get())
                     while (isActive) {
-                        delay(1_000)
+                        delay(SAMPLE_MILLIS)
                         val now = System.nanoTime()
                         if (session.endAt != 0L && now >= session.endAt) break
-                        val total = session.bytes.get()
-                        val elapsedSeconds = (now - lastAt) / 1_000_000_000.0
-                        val rate = (total - lastBytes) * 8.0 / elapsedSeconds / 1_000_000.0
-                        lastBytes = total
-                        lastAt = now
+                        val rate = window.add(now, session.bytes.get())
                         synchronized(this@TrafficTest) {
                             if (active === session) {
                                 mutableRun.value = Run(true, session.config.upload, rate,
@@ -220,6 +216,10 @@ class TrafficTest internal constructor(
 
     companion object {
         const val MAX_STREAMS = 8
+        /** Frequent samples over a short window keep the reading moving without
+         *  the one-second swings of TCP delivery (measured 128-308 Mbps at 1 s). */
+        internal const val SAMPLE_MILLIS = 100L
+        internal const val RATE_WINDOW_NANOS = 2_000_000_000L
         @Volatile private var instance: TrafficTest? = null
 
         fun get(context: Context): TrafficTest = instance ?: synchronized(this) {
@@ -254,6 +254,25 @@ class TrafficTest internal constructor(
 
         private fun remaining(endAt: Long): Int? = if (endAt == 0L) null else
             ((endAt - System.nanoTime() + 999_999_999L) / 1_000_000_000L).toInt().coerceAtLeast(0)
+    }
+}
+
+/**
+ * Payload rate over the most recent [windowNanos], from cumulative byte counts.
+ * Until a full window exists, the rate covers the time since the first sample,
+ * so a test does not start near zero and climb artificially.
+ */
+internal class RateWindow(private val windowNanos: Long) {
+    private val samples = ArrayDeque<Pair<Long, Long>>()
+
+    /** Adds a sample and returns Mbps over the window ending at [atNanos]. */
+    fun add(atNanos: Long, bytes: Long): Double {
+        samples.addLast(atNanos to bytes)
+        // Keep the newest sample at or before the window start as its baseline.
+        while (samples.size > 2 && atNanos - samples[1].first >= windowNanos) samples.removeFirst()
+        val (startAt, startBytes) = samples.first()
+        val elapsed = atNanos - startAt
+        return if (elapsed <= 0) 0.0 else (bytes - startBytes) * 8_000.0 / elapsed
     }
 }
 
