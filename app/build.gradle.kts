@@ -11,8 +11,8 @@ android {
         applicationId = "fronsipswu.shannonbandmenu"
         minSdk = 30
         targetSdk = 37
-        versionCode = 96
-        versionName = "7.1.0"
+        versionCode = 97
+        versionName = "7.1.1"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

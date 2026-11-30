@@ -13,11 +13,12 @@
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "0.4.9"
+#define VERSION "0.4.10"
 #define MAX_FRAME 65537
 static volatile sig_atomic_t stopping;
 static void stop_signal(int sig) {
@@ -124,6 +125,80 @@ static int busy_owner(const char *path) {
     }
     closedir(proc);
     return owner ? owner : (incomplete ? -1 : 0);
+}
+/* The vendor dmd keeps /dev/umts_dm0 open and reads the same DM stream, so a
+ * direct session would see only part of it. Direct sessions stop DM-daemon as
+ * the relay does and start it again on exit. The state file is written before
+ * the stop, so a later direct session can restore dmd after a helper crash;
+ * a reboot makes it stale because init starts dmd again. */
+#define DMD_STATE "/data/local/tmp/sbm-diag-dmd.state"
+static int dmd_owned;
+static const char *dmd_note = "not_running";
+static void boot_id(char *out, size_t size) {
+    out[0] = 0;
+    int fd = open("/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return;
+    ssize_t n = read(fd, out, size - 1);
+    close(fd);
+    out[n > 0 ? n : 0] = 0;
+}
+static int dmd_wait(const char *want) {
+    char value[PROP_VALUE_MAX];
+    for (int i = 0; i < 30; i++) {
+        if (__system_property_get("init.svc.DM-daemon", value) && !strcmp(value, want))
+            return 1;
+        struct timespec pause = {0, 100000000};
+        nanosleep(&pause, NULL);
+    }
+    return 0;
+}
+static void dmd_release(void) {
+    if (!dmd_owned)
+        return;
+    dmd_owned = 0;
+    __system_property_set("ctl.start", "DM-daemon");
+    if (!dmd_wait("running"))
+        fprintf(stderr, "DM-daemon did not report running after restart request.\n");
+    unlink(DMD_STATE);
+    fprintf(stderr, "DM-daemon restored.\n");
+}
+/* Caller holds the direct-session lock, so no other direct helper runs. */
+static void dmd_take(void) {
+    char boot[64], saved[64] = "", value[PROP_VALUE_MAX] = "";
+    boot_id(boot, sizeof(boot));
+    int fd = open(DMD_STATE, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd >= 0) {
+        ssize_t n = read(fd, saved, sizeof(saved) - 1);
+        close(fd);
+        saved[n > 0 ? n : 0] = 0;
+        if (boot[0] && !strcmp(saved, boot)) {
+            dmd_owned = 1; /* an earlier session stopped it and never restored it */
+            dmd_note = "stopped";
+        } else
+            unlink(DMD_STATE);
+    }
+    __system_property_get("init.svc.DM-daemon", value);
+    if (strcmp(value, "running") && strcmp(value, "restarting"))
+        return;
+    fd = open(DMD_STATE, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0 || write(fd, boot, strlen(boot)) != (ssize_t)strlen(boot) || fsync(fd)) {
+        if (fd >= 0)
+            close(fd);
+        fprintf(stderr, "Cannot record DM-daemon state; leaving it running.\n");
+        dmd_note = "left_running";
+        return;
+    }
+    close(fd);
+    dmd_owned = 1;
+    __system_property_set("ctl.stop", "DM-daemon");
+    if (dmd_wait("stopped")) {
+        dmd_note = "stopped";
+        fprintf(stderr, "Stopped DM-daemon for exclusive direct access.\n");
+    } else {
+        dmd_note = "stop_failed";
+        fprintf(stderr, "DM-daemon did not stop; direct reads may be shared.\n");
+    }
 }
 static int connect_socket(const char *name) {
     struct sockaddr_un sa;
@@ -385,15 +460,19 @@ int main(int argc, char **argv) {
                     close(direct_lock);
                 return 3;
             }
+            atexit(dmd_release);
+            dmd_take();
+            if (dmd_owned)
+                pid = 0; /* the scan after opening reports any reader left */
         }
         fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
         if (fd >= 0) {
             int after = busy_owner(path);
             if (after != 0) pid = after;
             snprintf(direct_session, sizeof(direct_session),
-                     "{\"other_client_present\":%s,\"ownership_unknown\":%s}",
+                     "{\"other_client_present\":%s,\"ownership_unknown\":%s,\"dm_daemon\":\"%s\"}",
                      pid > 0 ? "true" : pid < 0 ? "null" : "false",
-                     pid < 0 ? "true" : "false");
+                     pid < 0 ? "true" : "false", dmd_note);
         }
     } else if (!strcmp(mode, "socket"))
         fd = connect_socket(path);
@@ -531,6 +610,7 @@ int main(int argc, char **argv) {
             (unsigned long long)state.unsupported, (unsigned long long)state.malformed,
             (unsigned long long)state.framing_errors);
     close(fd);
+    dmd_release(); /* after our descriptor is closed, before the lock is released */
     broker_end(control_fd);
     if (direct_lock >= 0)
         close(direct_lock);

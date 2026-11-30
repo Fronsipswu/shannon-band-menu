@@ -1,6 +1,6 @@
 # SBM DIAG helper
 
-`sbm-diagd` 0.4.0 is a separate root process from the band-lock daemon and the Android app. It frames Shannon DM packets, decodes the capture-validated LTE/NR layouts, aggregates completed one-second windows, and serves structured metrics to the app. It contains no band-lock, NV or service-menu operations.
+`sbm-diagd` 0.4.10 is a separate root process from the band-lock daemon and the Android app. It frames Shannon DM packets, decodes the capture-validated LTE/NR layouts, aggregates completed one-second windows, and serves structured metrics to the app. It contains no band-lock, NV or service-menu operations.
 
 ## Build
 
@@ -33,8 +33,9 @@ Visible paused states (lifecycle STARTED), including Quick Settings overlays, ke
 
 - Active compatible broker: connect its root-only receive tap before logical Open; hold the control connection for the lease lifetime. Closing the helper releases its own lease. The helper sends no raw modem commands in this mode.
 - Version 0.3.2 can reattach a closed receive tap while its control lease remains connected (at most three retries per ten-second interval). It verifies the new peer, clears cached measurements and partial framing, and skips the incomplete throughput window. A dead broker or persistent drops still ends the session. Relay 0.1.6 improves burst buffering; recovery does not replace fixing an overloaded producer/consumer path.
-- Broker absent/refused connection: inspect `/dev/umts_dm0` owners, including aliases by device identity. Refuse busy/unknown ownership; otherwise take the helper lock, open, recheck, and send the known LTE activation sequence.
-- A responding incompatible/refusing broker is never bypassed. The helper does not start the module, close other apps, stop Android services, or change USB/build properties or SELinux policy.
+- Broker absent/refused connection: inspect `/dev/umts_dm0` owners, including aliases by device identity, take the helper lock, open, recheck, and send the known LTE activation sequence. Another owner is reported as `other_client_present` in the session, not refused.
+- Direct sessions (0.4.10) stop the vendor `DM-daemon` (`/vendor/bin/dmd`) before opening the device and start it again on exit, as the relay does. `dmd` keeps `/dev/umts_dm0` open and reads the same stream. On a Pixel 9 Pro Fold with relay off, `dmd` took 280–540 KB/s while the helper got 160–490 KB/s, so direct PHY throughput under-counted. The helper writes `/data/local/tmp/sbm-diag-dmd.state` (current boot ID) before stopping it. A later direct session that finds a same-boot file restores `dmd` when it ends; a file from an earlier boot is discarded. The session reports `dm_daemon` as `stopped`, `not_running`, `stop_failed` or `left_running`.
+- A responding incompatible/refusing broker is never bypassed. Apart from `DM-daemon` in direct sessions, the helper does not start the module, close other apps, stop Android services, or change USB/build properties or SELinux policy.
 
 Owner inspection is best effort; the helper lock cannot exclude unrelated direct readers. Independent fresh-boot NR activation and full physical logging quiescence after the known Stop request remain unverified. Broker logical Close is not proof that all background modem logging stopped.
 
