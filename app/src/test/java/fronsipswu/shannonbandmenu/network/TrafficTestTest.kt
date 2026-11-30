@@ -140,10 +140,10 @@ class TrafficTestTest {
         val test = runner(TrafficTest.Config(getUrl = "$base/paced-download", streams = 2, seconds = 6))
         assertTrue(test.start())
         val begin = System.nanoTime()
-        val samples = withTimeout(5500) {
+        val samples = withTimeout(6500) {
             test.run.filter { it.running && it.mbps > 0 }.map {
                 Triple(it.mbps, sent.get(), System.nanoTime())
-            }.takeWhile { it.third - begin < 4_000_000_000L }.toList()
+            }.takeWhile { it.third - begin < 5_000_000_000L }.toList()
         }
         test.stop()
         // Compare displayed rates with server writes over the same two-second window.
@@ -207,6 +207,7 @@ class TrafficTestTest {
     @Test fun statusShowsDirectionCountdownAndErrors() {
         assertEquals("Upload | 12.5 Mbps | 1:05", trafficTestStatus(
             TrafficTest.Run(running = true, upload = true, mbps = 12.5, remaining = 65)))
+        assertEquals("Download | 254.3 Mbps", trafficTestStatus(TrafficTest.Run(running = true, mbps = 254.34)))
         assertEquals("", trafficTestStatus(TrafficTest.Run()))
         assertEquals("Test stopped: HTTP 503", trafficTestStatus(TrafficTest.Run(error = "HTTP 503")))
     }

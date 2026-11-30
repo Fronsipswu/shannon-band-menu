@@ -218,7 +218,7 @@ class TrafficTest internal constructor(
         const val MAX_STREAMS = 8
         /** Frequent samples over a short window keep the reading moving without
          *  the one-second swings of TCP delivery (measured 128-308 Mbps at 1 s). */
-        internal const val SAMPLE_MILLIS = 100L
+        internal const val SAMPLE_MILLIS = 500L
         internal const val RATE_WINDOW_NANOS = 2_000_000_000L
         @Volatile private var instance: TrafficTest? = null
 
@@ -280,7 +280,7 @@ internal class RateWindow(private val windowNanos: Long) {
 fun trafficTestStatus(run: TrafficTest.Run): String = when {
     run.running -> buildString {
         append(if (run.upload) "Upload" else "Download")
-        append(" | ").append(String.format(Locale.US, if (run.mbps >= 100) "%.0f" else "%.1f", run.mbps))
+        append(" | ").append(String.format(Locale.US, "%.1f", run.mbps))
         append(" Mbps")
         run.remaining?.let { append(String.format(Locale.US, " | %d:%02d", it / 60, it % 60)) }
         run.error?.let { append(" | ").append(it) }

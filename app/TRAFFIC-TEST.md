@@ -3,7 +3,7 @@
 The status text uses the HTTP payload byte counter in
 `network/TrafficTest.kt`, independently of DIAG. Each download worker counts
 bytes returned by `InputStream.read`; all workers share one atomic counter.
-Every 100 ms the reporter records `(time, bytes)` and shows the rate over the
+Every 500 ms the reporter records `(time, bytes)` and shows the rate over the
 most recent two seconds (`RateWindow`):
 
 ```
@@ -12,8 +12,9 @@ Mbps = (bytesNow - bytesAtWindowStart) * 8 / elapsedSeconds / 1e6
 
 The window start is the newest sample at least two seconds old; before two
 seconds have passed it is the first sample, so a test does not start near zero.
-The status line eases between successive values over 150 ms, so the digits move
-continuously instead of jumping once a second.
+The status line shows each new value directly, without animating between
+values: easing through every intermediate number made large changes count up or
+down digit by digit, which was distracting.
 
 Earlier versions showed a one-second rate, as public QBM does. On a Pixel 9 Pro
 Fold download test (2 streams, 25 MB Ookla responses) the phone's own `rmnet1`
@@ -24,7 +25,7 @@ third; multi-second dips remain visible, now as gradual slides.
 
 The interval includes request setup, retries and server pauses; the reading is a
 short-window payload rate, not a whole-test average or DIAG PHY rate. The display
-rounds values at/above 100 Mbps to a whole number.
+always shows one decimal place.
 
 Android's `HttpURLConnection` requests gzip and transparently decompresses it
 unless Accept-Encoding is explicitly set. Counting that decoded stream can
